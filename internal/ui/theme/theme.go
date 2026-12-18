@@ -317,6 +317,21 @@ type Manager struct {
 	systemAccent Color
 	systemDark   func() bool
 	listeners    []func()
+
+	cacheKey paletteKey
+	palette  Palette
+	theme    *ui.Theme
+	cacheOK  bool
+}
+
+// paletteKey identifies the inputs a cached palette and theme were built
+// from. The resolved dark state is part of the key, so following the
+// system appearance invalidates the cache when it flips.
+type paletteKey struct {
+	accent       Accent
+	mode         Mode
+	systemAccent Color
+	dark         bool
 }
 
 // NewManager returns a manager that reads the system appearance through
@@ -441,7 +456,12 @@ func (m *Manager) SetSystemAccent(c Color) {
 		return
 	}
 	m.mu.Lock()
+	if m.systemAccent == c {
+		m.mu.Unlock()
+		return
+	}
 	m.systemAccent = c
+	m.cacheOK = false
 	m.mu.Unlock()
 }
 
@@ -465,22 +485,47 @@ func (m *Manager) darkLocked() bool {
 
 // Palette returns the palette for the current accent and appearance.
 func (m *Manager) Palette() Palette {
-	m.mu.RLock()
-	accent, mode, system := m.accent, m.mode, m.systemAccent
-	dark := m.darkLocked()
-	m.mu.RUnlock()
-	if mode == ModeSystem {
-		mode = ModeLight
-		if dark {
-			mode = ModeDark
-		}
-	}
-	return BuildPaletteFor(accent, system, mode)
+	palette, _ := m.paletteAndTheme()
+	return palette
 }
 
 // Theme returns the MyGo theme for the current palette.
 func (m *Manager) Theme() *ui.Theme {
-	return BuildTheme(m.Palette())
+	_, theme := m.paletteAndTheme()
+	return theme
+}
+
+func (m *Manager) paletteAndTheme() (Palette, *ui.Theme) {
+	m.mu.RLock()
+	dark := m.darkLocked()
+	key := paletteKey{accent: m.accent, mode: m.mode, systemAccent: m.systemAccent, dark: dark}
+	if m.cacheOK && m.cacheKey == key {
+		palette, theme := m.palette, m.theme
+		m.mu.RUnlock()
+		return palette, theme
+	}
+	accent, mode, system := m.accent, m.mode, m.systemAccent
+	m.mu.RUnlock()
+
+	resolvedMode := mode
+	if mode == ModeSystem {
+		resolvedMode = ModeLight
+		if dark {
+			resolvedMode = ModeDark
+		}
+	}
+	palette := BuildPaletteFor(accent, system, resolvedMode)
+	theme := BuildTheme(palette)
+
+	m.mu.Lock()
+	if m.accent == accent && m.mode == mode && m.systemAccent == system && m.darkLocked() == dark {
+		m.cacheKey = key
+		m.palette = palette
+		m.theme = theme
+		m.cacheOK = true
+	}
+	m.mu.Unlock()
+	return palette, theme
 }
 
 // Apply sets the window's theme, reading the desktop's accent color first

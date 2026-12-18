@@ -126,6 +126,42 @@ func TestEscapeUnescape(t *testing.T) {
 	}
 }
 
+func TestUnescapeEscapes(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{`a\/b`, `a/b`},
+		{`\ud83d\ude00`, "😀"},
+		{`\u4e2d`, "中"},
+		{`\ud83d`, "\uFFFD"},
+		{`\ude00`, "\uFFFD"},
+		{`\u12`, `\u12`},
+		{`\u12zz`, `\u12zz`},
+		{`\ud83d\u0041`, "\uFFFDA"},
+		{`a\\/b`, `a\/b`},
+	}
+	for _, test := range tests {
+		if got := Unescape(test.input); got != test.want {
+			t.Errorf("Unescape(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+}
+
+func TestCheckBlankInput(t *testing.T) {
+	for _, input := range []string{"", "   ", "\n\t "} {
+		if valid, message := Check(input); valid || !strings.Contains(message, "JSON 内容为空") {
+			t.Errorf("Check(%q) = %v, %q, want false with empty-content message", input, valid, message)
+		}
+		if got := ErrorMessage(input); !strings.Contains(got, "JSON 内容为空") {
+			t.Errorf("ErrorMessage(%q) = %q, want empty-content message", input, got)
+		}
+		if _, found := Locate(input); found {
+			t.Errorf("Locate(%q) found an issue in blank input", input)
+		}
+	}
+}
+
 func TestSmartRepair(t *testing.T) {
 	tests := []struct {
 		input string
@@ -291,6 +327,12 @@ func TestParseLineProperty(t *testing.T) {
 		{`"neg": -2.5,`, "neg", `-2.5`, true, true},
 		{"\t\"key\": 1", "key", `1`, true, true},
 		{`"": 1`, "", `1`, true, true},
+		{`"a:b": 1,`, "a:b", `1`, true, true},
+		{`"a\"b": "x",`, `a"b`, `"x"`, true, true},
+		{`"a\\b": 2`, `a\b`, `2`, true, true},
+		{`"a\u4e2d": 3`, "a中", `3`, true, true},
+		{`"a:b" 1`, "", "", false, false},
+		{`"a:b"`, "", "", false, false},
 		{`"key":,`, "key", "", true, false},
 		{`"key":`, "key", "", true, false},
 		{`"key": ,`, "key", "", true, false},

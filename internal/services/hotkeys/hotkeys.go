@@ -57,6 +57,10 @@ type Manager struct {
 	store     *store.Store
 	registrar Registrar
 
+	// opMu serializes saves and re-registration, so two changes cannot
+	// write or register out of order.
+	opMu sync.Mutex
+
 	mu      sync.RWMutex
 	actions []Action
 	configs []Config
@@ -88,6 +92,9 @@ func (m *Manager) Actions() []Action {
 
 // LoadAndRegister reads settings/hotkeys.json and registers the bindings.
 func (m *Manager) LoadAndRegister() error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
 	configs, err := m.load()
 	if err != nil {
 		return err
@@ -108,7 +115,7 @@ func (m *Manager) Reload() error {
 func (m *Manager) Configs() []Config {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return append([]Config(nil), m.configs...)
+	return cloneConfigs(m.configs)
 }
 
 // ConfigFor returns one action's binding.
@@ -117,7 +124,7 @@ func (m *Manager) ConfigFor(actionID string) (Config, bool) {
 	defer m.mu.RUnlock()
 	for _, config := range m.configs {
 		if config.ActionID == actionID {
-			return config, true
+			return cloneConfig(config), true
 		}
 	}
 	return Config{}, false
@@ -133,7 +140,7 @@ func (m *Manager) FindConflict(candidate Config) (Config, bool) {
 			continue
 		}
 		if Signature(config) == signature {
-			return config, true
+			return cloneConfig(config), true
 		}
 	}
 	return Config{}, false
@@ -141,9 +148,13 @@ func (m *Manager) FindConflict(candidate Config) (Config, bool) {
 
 // SetConfig saves one binding and registers the whole set again.
 func (m *Manager) SetConfig(config Config) error {
+	config = cloneConfig(config)
 	config.Accelerator = Accelerator(config.Modifiers, config.Key)
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
 	m.mu.Lock()
-	previous := append([]Config(nil), m.configs...)
+	previous := cloneConfigs(m.configs)
 	replaced := false
 	for i := range m.configs {
 		if m.configs[i].ActionID == config.ActionID {
@@ -155,9 +166,10 @@ func (m *Manager) SetConfig(config Config) error {
 	if !replaced {
 		m.configs = append(m.configs, config)
 	}
+	snapshot := cloneConfigs(m.configs)
 	m.mu.Unlock()
 
-	if err := m.save(); err != nil {
+	if err := m.saveSnapshot(snapshot); err != nil {
 		m.mu.Lock()
 		m.configs = previous
 		m.mu.Unlock()
@@ -169,18 +181,22 @@ func (m *Manager) SetConfig(config Config) error {
 
 // RemoveConfig deletes one binding and registers the rest again.
 func (m *Manager) RemoveConfig(actionID string) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
 	m.mu.Lock()
-	previous := append([]Config(nil), m.configs...)
-	filtered := m.configs[:0]
+	previous := cloneConfigs(m.configs)
+	filtered := make([]Config, 0, len(m.configs))
 	for _, config := range m.configs {
 		if config.ActionID != actionID {
-			filtered = append(filtered, config)
+			filtered = append(filtered, cloneConfig(config))
 		}
 	}
 	m.configs = filtered
+	snapshot := cloneConfigs(m.configs)
 	m.mu.Unlock()
 
-	if err := m.save(); err != nil {
+	if err := m.saveSnapshot(snapshot); err != nil {
 		m.mu.Lock()
 		m.configs = previous
 		m.mu.Unlock()
@@ -188,6 +204,25 @@ func (m *Manager) RemoveConfig(actionID string) error {
 	}
 	m.registerAll()
 	return nil
+}
+
+func cloneConfig(config Config) Config {
+	copied := config
+	if config.Modifiers != nil {
+		copied.Modifiers = append([]string(nil), config.Modifiers...)
+	}
+	return copied
+}
+
+func cloneConfigs(configs []Config) []Config {
+	if len(configs) == 0 {
+		return nil
+	}
+	result := make([]Config, len(configs))
+	for index, config := range configs {
+		result[index] = cloneConfig(config)
+	}
+	return result
 }
 
 // Display returns a binding as "Ctrl + Shift + J".
@@ -446,16 +481,20 @@ func (m *Manager) load() ([]Config, error) {
 }
 
 func (m *Manager) save() error {
+	m.mu.RLock()
+	configs := cloneConfigs(m.configs)
+	m.mu.RUnlock()
+	return m.saveSnapshot(configs)
+}
+
+func (m *Manager) saveSnapshot(configs []Config) error {
 	if m.store == nil {
 		return nil
 	}
-	m.mu.RLock()
-	configs := m.configs
 	if configs == nil {
 		configs = []Config{}
 	}
 	data, err := json.MarshalIndent(configs, "", "  ")
-	m.mu.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -464,7 +503,7 @@ func (m *Manager) save() error {
 
 func (m *Manager) registerAll() {
 	m.mu.RLock()
-	configs := append([]Config(nil), m.configs...)
+	configs := cloneConfigs(m.configs)
 	actions := make(map[string]Action, len(m.actions))
 	for _, action := range m.actions {
 		actions[action.ID] = action

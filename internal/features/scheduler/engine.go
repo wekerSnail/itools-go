@@ -14,14 +14,21 @@ type Engine struct {
 	logs     *logBuffer
 	onChange func()
 
+	// opMu serializes task list mutations and reloads, so their snapshots
+	// and rollbacks cannot interleave with one another.
+	opMu sync.Mutex
+
 	mu             sync.Mutex
 	tasks          []Task
 	lastOccurrence map[string]int
 	inFlight       map[string]bool
+	active         map[string]int
 
 	stopOnce sync.Once
 	stop     chan struct{}
 	started  bool
+	stopping bool
+	runWG    sync.WaitGroup
 
 	nodeOnce sync.Once
 	node     string
@@ -36,6 +43,7 @@ func NewEngine(st *corestore.Store, onChange func()) *Engine {
 		onChange:       onChange,
 		lastOccurrence: make(map[string]int),
 		inFlight:       make(map[string]bool),
+		active:         make(map[string]int),
 		stop:           make(chan struct{}),
 	}
 	engine.logs = newLogBuffer(schedulerStore, onChange)
@@ -46,14 +54,16 @@ func NewEngine(st *corestore.Store, onChange func()) *Engine {
 // Start begins the one-second scheduler loop.
 func (e *Engine) Start() {
 	e.mu.Lock()
-	if e.started {
+	if e.started || e.stopping {
 		e.mu.Unlock()
 		return
 	}
 	e.started = true
+	e.runWG.Add(1)
 	e.mu.Unlock()
 
 	go func() {
+		defer e.runWG.Done()
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for {
@@ -67,16 +77,31 @@ func (e *Engine) Start() {
 	}()
 }
 
-// Stop ends the loop and flushes the log.
+// Stop ends the loop, terminates the running task processes and flushes
+// the log.
 func (e *Engine) Stop() {
 	e.stopOnce.Do(func() {
 		close(e.stop)
+		e.mu.Lock()
+		e.stopping = true
+		pids := make([]int, 0, len(e.active))
+		for _, pid := range e.active {
+			pids = append(pids, pid)
+		}
+		e.mu.Unlock()
+		for _, pid := range pids {
+			killTree(pid)
+		}
+		e.runWG.Wait()
 		e.logs.Close()
 	})
 }
 
 // Reload reads the tasks and logs from disk.
 func (e *Engine) Reload() {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+
 	tasks, err := e.store.LoadTasks()
 	if err == nil {
 		e.mu.Lock()
@@ -114,11 +139,15 @@ func (e *Engine) Logs() []string {
 
 // Add appends a task and saves the list.
 func (e *Engine) Add(task Task) error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+
 	e.mu.Lock()
 	previous := append([]Task(nil), e.tasks...)
 	e.tasks = append(e.tasks, task)
+	snapshot := append([]Task(nil), e.tasks...)
 	e.mu.Unlock()
-	if err := e.store.SaveTasks(e.tasks); err != nil {
+	if err := e.store.SaveTasks(snapshot); err != nil {
 		e.mu.Lock()
 		e.tasks = previous
 		e.mu.Unlock()
@@ -130,6 +159,9 @@ func (e *Engine) Add(task Task) error {
 
 // Update replaces a task and saves the list.
 func (e *Engine) Update(task Task) error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+
 	e.mu.Lock()
 	previous := append([]Task(nil), e.tasks...)
 	for index := range e.tasks {
@@ -138,38 +170,47 @@ func (e *Engine) Update(task Task) error {
 			break
 		}
 	}
-	delete(e.lastOccurrence, task.ID)
+	snapshot := append([]Task(nil), e.tasks...)
 	e.mu.Unlock()
-	if err := e.store.SaveTasks(e.tasks); err != nil {
+	if err := e.store.SaveTasks(snapshot); err != nil {
 		e.mu.Lock()
 		e.tasks = previous
 		e.mu.Unlock()
 		return err
 	}
+	e.mu.Lock()
+	delete(e.lastOccurrence, task.ID)
+	e.mu.Unlock()
 	e.notify()
 	return nil
 }
 
 // Remove deletes a task and saves the list.
 func (e *Engine) Remove(id string) error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+
 	e.mu.Lock()
 	previous := append([]Task(nil), e.tasks...)
-	filtered := e.tasks[:0]
+	filtered := make([]Task, 0, len(e.tasks))
 	for _, task := range e.tasks {
 		if task.ID != id {
 			filtered = append(filtered, task)
 		}
 	}
 	e.tasks = filtered
-	delete(e.lastOccurrence, id)
-	delete(e.inFlight, id)
+	snapshot := append([]Task(nil), e.tasks...)
 	e.mu.Unlock()
-	if err := e.store.SaveTasks(e.tasks); err != nil {
+	if err := e.store.SaveTasks(snapshot); err != nil {
 		e.mu.Lock()
 		e.tasks = previous
 		e.mu.Unlock()
 		return err
 	}
+	e.mu.Lock()
+	delete(e.lastOccurrence, id)
+	delete(e.inFlight, id)
+	e.mu.Unlock()
 	e.notify()
 	return nil
 }
@@ -191,8 +232,25 @@ func (e *Engine) RunNow(id string) error {
 		return fmt.Errorf("任务不存在")
 	}
 	e.logs.Append(e.logLine("手动触发任务 " + task.Name))
-	go e.execute(task)
+	if !e.startRun(task) {
+		return fmt.Errorf("应用正在退出")
+	}
 	return nil
+}
+
+func (e *Engine) startRun(task Task) bool {
+	e.mu.Lock()
+	if e.stopping {
+		e.mu.Unlock()
+		return false
+	}
+	e.runWG.Add(1)
+	e.mu.Unlock()
+	go func() {
+		defer e.runWG.Done()
+		e.execute(task)
+	}()
+	return true
 }
 
 func (e *Engine) tick(now time.Time) {
@@ -207,7 +265,9 @@ func (e *Engine) tick(now time.Time) {
 		e.mu.Lock()
 		e.lastOccurrence[task.ID] = occurrence
 		e.mu.Unlock()
-		go e.execute(task)
+		if !e.startRun(task) {
+			return
+		}
 	}
 }
 
@@ -227,6 +287,10 @@ func (e *Engine) isDue(task Task, now time.Time) bool {
 
 func (e *Engine) execute(task Task) {
 	e.mu.Lock()
+	if e.stopping {
+		e.mu.Unlock()
+		return
+	}
 	if e.inFlight[task.ID] {
 		e.mu.Unlock()
 		e.logs.Append(e.logLine(fmt.Sprintf("任务 %s 仍在执行中，跳过本次触发", task.Name)))

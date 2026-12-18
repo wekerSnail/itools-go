@@ -4,7 +4,22 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"itools/internal/core/store"
 )
+
+type recordingRegistrar struct {
+	accelerators []string
+}
+
+func (r *recordingRegistrar) Register(accelerator string, fn func()) error {
+	r.accelerators = append(r.accelerators, accelerator)
+	return nil
+}
+
+func (r *recordingRegistrar) UnregisterAll() {
+	r.accelerators = nil
+}
 
 func TestAccelerator(t *testing.T) {
 	tests := []struct {
@@ -84,5 +99,58 @@ func TestDisplay(t *testing.T) {
 	}
 	if got := Display(Config{}); got != "未设置" {
 		t.Fatalf("Display empty = %q", got)
+	}
+}
+
+func TestManagerPersistsAndCopiesConfigs(t *testing.T) {
+	st := store.New(t.TempDir())
+	registrar := &recordingRegistrar{}
+	actions := []Action{
+		{ID: "a", Title: "A", Trigger: func() {}},
+		{ID: "b", Title: "B", Trigger: func() {}},
+	}
+	manager := NewWithRegistrar(st, actions, registrar)
+	if err := manager.SetConfig(Config{
+		ActionID:  "a",
+		Enabled:   true,
+		Modifiers: []string{"ctrl"},
+		Key:       "J",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(registrar.accelerators) != 1 || registrar.accelerators[0] != "Ctrl+J" {
+		t.Fatalf("registered = %v", registrar.accelerators)
+	}
+	config, found := manager.ConfigFor("a")
+	if !found {
+		t.Fatal("saved binding missing")
+	}
+	config.Modifiers[0] = "alt"
+	if again, _ := manager.ConfigFor("a"); again.Modifiers[0] != "ctrl" {
+		t.Fatalf("ConfigFor exposed internal modifiers: %v", again.Modifiers)
+	}
+	configs := manager.Configs()
+	configs[0].Modifiers[0] = "shift"
+	if again, _ := manager.ConfigFor("a"); again.Modifiers[0] != "ctrl" {
+		t.Fatalf("Configs exposed internal modifiers: %v", again.Modifiers)
+	}
+
+	reloadRegistrar := &recordingRegistrar{}
+	reloaded := NewWithRegistrar(st, actions, reloadRegistrar)
+	if err := reloaded.LoadAndRegister(); err != nil {
+		t.Fatal(err)
+	}
+	if len(reloadRegistrar.accelerators) != 1 || reloadRegistrar.accelerators[0] != "Ctrl+J" {
+		t.Fatalf("registered after reload = %v", reloadRegistrar.accelerators)
+	}
+
+	if err := manager.RemoveConfig("a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := manager.ConfigFor("a"); found {
+		t.Fatal("binding was not removed")
+	}
+	if len(registrar.accelerators) != 0 {
+		t.Fatalf("registered after remove = %v", registrar.accelerators)
 	}
 }

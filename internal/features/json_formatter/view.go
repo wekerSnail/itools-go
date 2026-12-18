@@ -79,6 +79,11 @@ type Controller struct {
 	// painted is the version whose marks the input view shows, so View
 	// sets them when they change rather than on every frame.
 	painted uint64
+
+	// tokenTheme is rebuilt only when the appearance flips between light
+	// and dark.
+	tokenDark  bool
+	tokenTheme *editor.Theme
 }
 
 // statusSnapshot is the part of the state that View draws.
@@ -117,7 +122,7 @@ func (c *Controller) View(x *ui.Context) {
 	if message := c.takeMessage(); message != "" {
 		x.Toast(message)
 	}
-	tokenTheme := jsonTokenTheme(p.Dark)
+	tokenTheme := c.tokenThemeFor(p.Dark)
 	c.inputView.Theme = tokenTheme
 	c.outputView.Theme = tokenTheme
 	c.inputView.ContextMenu = c.jsonMenu(x, c.inputView)
@@ -690,6 +695,14 @@ func (c *Controller) invalidate() {
 	if c.deps.Invalidate != nil {
 		c.deps.Invalidate()
 	}
+}
+
+func (c *Controller) tokenThemeFor(dark bool) *editor.Theme {
+	if c.tokenTheme == nil || c.tokenDark != dark {
+		c.tokenDark = dark
+		c.tokenTheme = jsonTokenTheme(dark)
+	}
+	return c.tokenTheme
 }
 
 // jsonTokenTheme colors JSON tokens so keys, strings, numbers and

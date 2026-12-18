@@ -1,9 +1,6 @@
 package scheduler
 
-import (
-	"encoding/json"
-	"strings"
-)
+import "strings"
 
 // applyCmdVariables substitutes {{key}} with a cmd-safe quoted literal.
 func applyCmdVariables(command string, variables map[string]any) string {
@@ -23,18 +20,4 @@ func escapeCmdLiteral(raw string) string {
 	cleaned = strings.ReplaceAll(cleaned, `"`, `""`)
 	cleaned = strings.ReplaceAll(cleaned, "!", "^!")
 	return `"` + cleaned + `"`
-}
-
-func marshalVariable(value any) string {
-	if value == nil {
-		return ""
-	}
-	if text, ok := value.(string); ok {
-		return text
-	}
-	data, err := json.Marshal(value)
-	if err != nil {
-		return ""
-	}
-	return string(data)
 }

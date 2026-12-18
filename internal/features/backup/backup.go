@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"time"
 
 	"itools/internal/core/jsontime"
@@ -79,10 +80,11 @@ func (s *Service) Export(path string) (Summary, error) {
 			files[name] = string(data)
 		}
 	}
+	now := jsontime.Now()
 	data, err := json.MarshalIndent(payload{
 		SchemaVersion: schemaVersion,
 		App:           "itools-flutter",
-		ExportedAt:    jsontime.Now(),
+		ExportedAt:    now,
 		Files:         files,
 	}, "", "  ")
 	if err != nil {
@@ -91,7 +93,7 @@ func (s *Service) Export(path string) (Summary, error) {
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return Summary{}, err
 	}
-	return Summary{ExportedAt: jsontime.Now(), Files: keys(files)}, nil
+	return Summary{ExportedAt: now, Files: keys(files)}, nil
 }
 
 // Import validates and writes a backup from path.
@@ -128,16 +130,47 @@ func (s *Service) Import(path string) (Summary, error) {
 		if err := json.Unmarshal(value, &text); err != nil {
 			continue
 		}
+		if !json.Valid([]byte(text)) {
+			return Summary{}, fmt.Errorf("备份文件内容无效: %s", name)
+		}
 		pending[name] = text
 	}
-	imported := make([]string, 0, len(pending))
-	for name, text := range pending {
-		if err := s.store.Write(name, []byte(text)); err != nil {
+	names := keys(pending)
+	previous := make([]managedFile, 0, len(names))
+	for _, name := range names {
+		existed := s.store.Exists(name)
+		data, err := s.store.Read(name)
+		if err != nil {
+			return Summary{}, err
+		}
+		previous = append(previous, managedFile{name: name, data: data, existed: existed})
+	}
+	imported := make([]string, 0, len(names))
+	for index, name := range names {
+		if err := s.store.Write(name, []byte(pending[name])); err != nil {
+			s.rollback(previous[:index])
 			return Summary{}, err
 		}
 		imported = append(imported, name)
 	}
 	return Summary{ExportedAt: raw.ExportedAt, Files: imported}, nil
+}
+
+type managedFile struct {
+	name    string
+	data    []byte
+	existed bool
+}
+
+// rollback restores the files written before a failed import.
+func (s *Service) rollback(files []managedFile) {
+	for _, file := range files {
+		if file.existed {
+			_ = s.store.Write(file.name, file.data)
+		} else {
+			_ = s.store.Remove(file.name)
+		}
+	}
 }
 
 func managed(name string) bool {
@@ -154,5 +187,6 @@ func keys(files map[string]string) []string {
 	for name := range files {
 		result = append(result, name)
 	}
+	sort.Strings(result)
 	return result
 }

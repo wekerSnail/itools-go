@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -421,11 +422,12 @@ func (c *Controller) openShortcutForm(original *Shortcut) {
 }
 
 func (c *Controller) saveForm() bool {
-	name := c.form.name
+	name := strings.TrimSpace(c.form.name)
 	if name == "" {
 		c.notice = "名称不能为空"
 		return false
 	}
+	targetPath := strings.TrimSpace(c.form.path)
 	switch c.modalKind {
 	case modalCollection:
 		if c.form.editing {
@@ -446,7 +448,7 @@ func (c *Controller) saveForm() bool {
 			c.selectedID = collection.ID
 		}
 	case modalShortcut:
-		if c.form.path == "" {
+		if targetPath == "" {
 			c.notice = "目录路径不能为空"
 			return false
 		}
@@ -458,7 +460,7 @@ func (c *Controller) saveForm() bool {
 				for item := range c.collections[index].Items {
 					if c.collections[index].Items[item].ID == c.form.id {
 						c.collections[index].Items[item].Name = name
-						c.collections[index].Items[item].TargetPath = c.form.path
+						c.collections[index].Items[item].TargetPath = targetPath
 						break
 					}
 				}
@@ -466,7 +468,7 @@ func (c *Controller) saveForm() bool {
 				c.collections[index].Items = append(c.collections[index].Items, Shortcut{
 					ID:         id.New(),
 					Name:       name,
-					TargetPath: c.form.path,
+					TargetPath: targetPath,
 					CreatedAt:  jsontime.Now(),
 				})
 			}

@@ -65,6 +65,18 @@ func (s *Store) Write(relative string, data []byte) error {
 	return nil
 }
 
+// Remove deletes the file, ignoring one that does not exist.
+func (s *Store) Remove(relative string) error {
+	lock := s.lock(relative)
+	lock.Lock()
+	defer lock.Unlock()
+	err := os.Remove(s.path(relative))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func (s *Store) lock(relative string) *sync.Mutex {
 	s.mu.Lock()
 	defer s.mu.Unlock()

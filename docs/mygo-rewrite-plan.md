@@ -4,7 +4,7 @@
 > 状态：待 POC 验证  
 > 适用对象：执行重写的 AI Agent / 开发者  
 > 行为规范：当前 Flutter 代码（`lib/`）是唯一功能基准，本方案不替代源码细节  
-> 技术栈：Go 1.27+ / MyGo v0.10.0 / MyGo Native UI（非 WebView）  
+> 技术栈：Go 1.27+ / MyGo v0.11.1 / MyGo Native UI（非 WebView）  
 > 落地状态（2026-11-24）：Flutter 代码已移除，工程已迁移到仓库根目录；下文中的 `mygo/` 均指仓库根。P1–P5 已实现，P6 已完成本机构建/打包验证。
 
 ---
@@ -41,7 +41,7 @@
 | 决策 | 选择 | 说明 |
 |---|---|---|
 | UI 形态 | MyGo Native UI | 工具类应用更适合自绘 UI；启动快、内存低、无 WebView2 依赖 |
-| MyGo 版本 | 固定 `v0.10.0` | 重写期间不升级；升级必须单独评审并全量回归 |
+| MyGo 版本 | 固定 `v0.11.1` | 重写期间不升级；升级必须单独评审并全量回归 |
 | 工程配置 | `mygo.json` | 原生 UI 不需要 Bun/TS 工具链 |
 | 应用名 | `itools` | 打包版 `PathUserData` 为 `%APPDATA%\itools`；dev 构建实测为 `%APPDATA%\itools-dev`，与生产数据隔离 |
 | 进程模型 | 单进程多窗口 | 去掉 desktop_multi_window 的跨引擎转发、超时、死窗口清理 |
@@ -54,13 +54,13 @@
 
 ```powershell
 go version                                  # 需要 1.27+
-go install github.com/egoist/mygo/cmd/mygo@v0.10.0
+go install github.com/egoist/mygo/cmd/mygo@v0.11.1
 mygo doctor                                 # 检查开发机
 ```
 
 - 原生 UI 项目不需要 Bun、Node 构建链、Visual Studio C++ 工作负载。
 - 若 `mygo doctor` 报错，先解决环境问题，不要开始编码。
-- 在 `mygo/` 下执行 `go mod init itools`，并 `go get github.com/egoist/mygo@v0.10.0`。
+- 在 `mygo/` 下执行 `go mod init itools`，并 `go get github.com/egoist/mygo@v0.11.1`。
 
 本机已配置（2026-11-24）：
 
@@ -752,7 +752,7 @@ $ico.ToBitmap().Save("mygo/assets/tray.png", [System.Drawing.Imaging.ImageFormat
 
 | 风险 | 影响 | 应对 |
 |---|---|---|
-| MyGo 0.x API 变动 | 编译失败/行为变化 | 固定 v0.10.0；升级单独评审；MyGo 调用集中在 `internal/app` 与 `internal/ui`，便于替换 |
+| MyGo 0.x API 变动 | 编译失败/行为变化 | 固定 v0.11.1；升级单独评审；MyGo 调用集中在 `internal/app` 与 `internal/ui`，便于替换 |
 | 中文 IME 在自绘 UI 中异常 | 核心可用性问题 | P0 硬门禁；不通过则停止重写 |
 | 混合 DPI/多屏定位异常 | 窗口错位 | P0 验证 100/125/150%；必要时按显示器工作区手动修正 |
 | 托盘左键行为与现有不一致 | 交互差异 | 用无菜单托盘 + 右键 `Popup` 复刻；若不可行，接受「左键出菜单」并记录 |

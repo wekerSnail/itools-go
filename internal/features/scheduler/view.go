@@ -358,6 +358,15 @@ func (c *Controller) saveDraft() bool {
 		c.toast = "执行间隔必须大于 0"
 		return false
 	}
+	if d.taskType == 1 {
+		if strings.TrimSpace(d.script.Buffer.String()) == "" {
+			c.toast = "JS 脚本不能为空"
+			return false
+		}
+	} else if strings.TrimSpace(d.command) == "" {
+		c.toast = "终端命令不能为空"
+		return false
+	}
 	variables := make([]Variable, 0, len(d.variables))
 	for _, variable := range d.variables {
 		variableName := strings.TrimSpace(variable.name)
@@ -387,10 +396,10 @@ func (c *Controller) saveDraft() bool {
 		IntervalUnit:  unitFromLabel(d.unit),
 		Variables:     variables,
 		Enabled:       d.enabled,
-		Script:        &script,
 	}
 	if d.taskType == 1 {
 		task.Type = TypeJS
+		task.Script = &script
 	}
 	if d.timeout > 0 {
 		timeout := int(d.timeout)
@@ -567,7 +576,14 @@ func parseVariableValue(label, raw string) (any, error) {
 	case "数字":
 		return strconv.ParseFloat(strings.TrimSpace(raw), 64)
 	case "布尔":
-		return strings.EqualFold(strings.TrimSpace(raw), "true"), nil
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "true":
+			return true, nil
+		case "false":
+			return false, nil
+		default:
+			return nil, fmt.Errorf("请输入 true 或 false")
+		}
 	case "对象":
 		var value any
 		if err := json.Unmarshal([]byte(raw), &value); err != nil {

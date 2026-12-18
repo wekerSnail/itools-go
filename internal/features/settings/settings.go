@@ -292,7 +292,11 @@ func (c *Controller) viewHotkeys(x *ui.Context, p theme.Palette) {
 		switch ui.AlertDialog(x, &c.conflict, "热键冲突", message, "取消", "覆盖") {
 		case 1:
 			if c.conflictID != "" {
-				_ = c.deps.Hotkeys.RemoveConfig(c.conflictID)
+				if err := c.deps.Hotkeys.RemoveConfig(c.conflictID); err != nil {
+					c.notice = "移除冲突热键失败: " + err.Error()
+					c.deps.Invalidate()
+					break
+				}
 			}
 			if err := c.deps.Hotkeys.SetConfig(c.pending); err != nil {
 				c.notice = "保存热键失败: " + err.Error()

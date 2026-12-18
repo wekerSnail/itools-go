@@ -52,6 +52,45 @@ func TestSaveAndLoad(t *testing.T) {
 	}
 }
 
+func TestSaveFormTrimsAndRejectsBlank(t *testing.T) {
+	controller := New(Deps{
+		Store: store.New(t.TempDir()),
+		Palette: func() theme.Palette {
+			return theme.BuildPalette(theme.AccentBlue, false)
+		},
+		Invalidate: func() {},
+	})
+	controller.modalKind = modalCollection
+	controller.form = form{name: "   "}
+	if controller.saveForm() {
+		t.Fatal("saved a blank collection name")
+	}
+	if len(controller.collections) != 0 {
+		t.Fatalf("collections = %+v, want none", controller.collections)
+	}
+	controller.form = form{name: "  项目  "}
+	if !controller.saveForm() {
+		t.Fatalf("save failed: %s", controller.notice)
+	}
+	if controller.collections[0].Name != "项目" {
+		t.Fatalf("name = %q, want trimmed", controller.collections[0].Name)
+	}
+
+	controller.modalKind = modalShortcut
+	controller.form = form{name: "  快捷  ", path: "   "}
+	if controller.saveForm() {
+		t.Fatal("saved a blank shortcut path")
+	}
+	controller.form = form{name: "  快捷  ", path: `  D:\repo  `}
+	if !controller.saveForm() {
+		t.Fatalf("save failed: %s", controller.notice)
+	}
+	items := controller.collections[0].Items
+	if len(items) != 1 || items[0].Name != "快捷" || items[0].TargetPath != `D:\repo` {
+		t.Fatalf("shortcuts = %+v, want trimmed fields", items)
+	}
+}
+
 func TestLoadSkipsCorruptEntries(t *testing.T) {
 	st := store.New(t.TempDir())
 	if err := st.Write(path, []byte(`[

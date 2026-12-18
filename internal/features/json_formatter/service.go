@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -112,14 +113,23 @@ func Unescape(input string) string {
 		case 'f':
 			buffer.WriteByte('\f')
 			i += 2
+		case '/':
+			buffer.WriteByte('/')
+			i += 2
 		case 'u':
-			if i+5 < len(input) {
-				value, err := strconv.ParseUint(input[i+2:i+6], 16, 32)
-				if err == nil {
-					buffer.WriteRune(rune(value))
-					i += 6
-					continue
+			if value, ok := parseHex4(input, i+2); ok {
+				r := rune(value)
+				if r >= 0xD800 && r <= 0xDBFF && i+11 < len(input) &&
+					input[i+6] == '\\' && input[i+7] == 'u' {
+					if low, ok := parseHex4(input, i+8); ok && low >= 0xDC00 && low <= 0xDFFF {
+						buffer.WriteRune(utf16.DecodeRune(r, rune(low)))
+						i += 12
+						continue
+					}
 				}
+				buffer.WriteRune(r)
+				i += 6
+				continue
 			}
 			buffer.WriteByte(input[i])
 			i++
@@ -129,6 +139,18 @@ func Unescape(input string) string {
 		}
 	}
 	return buffer.String()
+}
+
+// parseHex4 reads four hexadecimal digits of a \u escape at start.
+func parseHex4(input string, start int) (uint64, bool) {
+	if start < 0 || start+4 > len(input) {
+		return 0, false
+	}
+	value, err := strconv.ParseUint(input[start:start+4], 16, 32)
+	if err != nil {
+		return 0, false
+	}
+	return value, true
 }
 
 // IsValid reports whether input is valid JSON.
@@ -148,6 +170,9 @@ func Check(input string) (bool, string) {
 
 // ErrorMessage returns the validation error, or "" when input is valid.
 func ErrorMessage(input string) string {
+	if strings.TrimSpace(input) == "" {
+		return "JSON 内容为空"
+	}
 	decoder := json.NewDecoder(strings.NewReader(input))
 	for {
 		if _, err := decoder.Token(); err != nil {
@@ -175,7 +200,7 @@ type Issue struct {
 // document that merely ends too early is marked at the quote or bracket
 // left open, which is where the missing part belongs.
 func Locate(input string) (Issue, bool) {
-	if input == "" || IsValid(input) {
+	if input == "" || strings.TrimSpace(input) == "" || IsValid(input) {
 		return Issue{}, false
 	}
 	// The decoder validates the whole text before it builds a value, so a
@@ -334,16 +359,26 @@ func ParseLineProperty(line string) LineProperty {
 	if trimmed == "" {
 		return LineProperty{}
 	}
-	colon := strings.IndexByte(trimmed, ':')
-	if colon < 0 {
+	start := 0
+	for start < len(trimmed) && (trimmed[start] == ' ' || trimmed[start] == '\t') {
+		start++
+	}
+	if start >= len(trimmed) || trimmed[start] != '"' {
 		return LineProperty{}
 	}
-	keyPart := strings.TrimSpace(trimmed[:colon])
+	keyEnd := matchingQuote(trimmed, start)
+	if keyEnd < 0 {
+		return LineProperty{}
+	}
+	colon := keyEnd + 1
+	for colon < len(trimmed) && (trimmed[colon] == ' ' || trimmed[colon] == '\t') {
+		colon++
+	}
+	if colon >= len(trimmed) || trimmed[colon] != ':' {
+		return LineProperty{}
+	}
+	prop := LineProperty{Name: Unescape(trimmed[start+1 : keyEnd]), HasName: true}
 	valuePart := strings.TrimSpace(trimmed[colon+1:])
-	if len(keyPart) < 2 || keyPart[0] != '"' || keyPart[len(keyPart)-1] != '"' {
-		return LineProperty{}
-	}
-	prop := LineProperty{Name: keyPart[1 : len(keyPart)-1], HasName: true}
 	if valuePart != "" {
 		if value, ok := extractLineValue(valuePart); ok {
 			prop.Value, prop.HasValue = value, true

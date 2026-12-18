@@ -17,11 +17,13 @@ function Resolve-Go {
     if ($command) {
         return $command.Source
     }
-    $fallback = "C:\Users\rydeen\.local\share\go-sdk\go\bin\go.exe"
-    if (Test-Path $fallback) {
-        return $fallback
+    if ($env:GOROOT) {
+        $fallback = Join-Path $env:GOROOT "bin\go.exe"
+        if (Test-Path $fallback) {
+            return $fallback
+        }
     }
-    throw "Go 1.27+ was not found. Install Go or add it to PATH."
+    throw "Go 1.27+ was not found. Install Go and add it to PATH, or set GOROOT."
 }
 
 $go = Resolve-Go
@@ -51,5 +53,7 @@ try {
 
     Write-Host "Packaged: $(Join-Path $root $Out)"
 } finally {
+    Get-ChildItem -Path $root -Filter "mygo_windows_*.syso" -File -ErrorAction SilentlyContinue |
+        Remove-Item -Force
     Pop-Location
 }

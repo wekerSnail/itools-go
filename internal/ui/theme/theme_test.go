@@ -90,6 +90,48 @@ func TestSystemAccentReachesPalette(t *testing.T) {
 	}
 }
 
+func TestManagerCachesAndInvalidates(t *testing.T) {
+	systemDark := false
+	m := NewManager(nil, func() bool { return systemDark })
+	_ = m.SetAccent(AccentBlue)
+	first := m.Theme()
+	if again := m.Theme(); again != first {
+		t.Fatal("Theme did not reuse the cached value")
+	}
+	if got := m.Palette().Primary; got != ui.Hex("#0078D4") {
+		t.Fatalf("primary = %+v, want blue", got)
+	}
+
+	if err := m.SetAccent(AccentGreen); err != nil {
+		t.Fatal(err)
+	}
+	if m.Theme() == first {
+		t.Fatal("theme cache was not invalidated after an accent change")
+	}
+	if got := m.Palette().Primary; got != ui.Hex("#10B981") {
+		t.Fatalf("primary = %+v, want green", got)
+	}
+
+	if err := m.SetAccent(AccentSystem); err != nil {
+		t.Fatal(err)
+	}
+	m.SetSystemAccent(ui.Hex("#FF00AA"))
+	if got := m.Palette().Primary; got != ui.Hex("#FF00AA") {
+		t.Fatalf("primary = %+v, want the desktop accent", got)
+	}
+
+	systemDark = true
+	if !m.Palette().Dark {
+		t.Fatal("palette did not follow a system dark change")
+	}
+	if err := m.SetMode(ModeBlack); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Palette().Background; got != ui.Hex("#0F0F0F") {
+		t.Fatalf("background = %+v, want black mode", got)
+	}
+}
+
 func TestPalette(t *testing.T) {
 	light := BuildPalette(AccentBlue, false)
 	if light.Background != ui.Hex("#FFFFFF") {

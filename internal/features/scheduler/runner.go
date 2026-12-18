@@ -100,6 +100,12 @@ func (e *Engine) runProcess(cmd *exec.Cmd, task Task, label, prefix string) (int
 	if err := cmd.Start(); err != nil {
 		return -1, false, err
 	}
+	pid := cmd.Process.Pid
+	if !e.setActive(task.ID, pid) {
+		_ = cmd.Wait()
+		return -1, true, nil
+	}
+	defer e.clearActive(task.ID, pid)
 
 	var scannerWG sync.WaitGroup
 	scannerWG.Add(2)
@@ -121,24 +127,103 @@ func (e *Engine) runProcess(cmd *exec.Cmd, task Task, label, prefix string) (int
 		done <- cmd.Wait()
 	}()
 
-	timeout := timeoutFor(task)
+	timer := time.NewTimer(timeoutFor(task))
+	defer timer.Stop()
 	select {
 	case waitErr := <-done:
 		scannerWG.Wait()
 		return exitCode(waitErr), false, nil
-	case <-time.After(timeout):
-		killTree(cmd.Process.Pid)
-		<-done
+	case <-timer.C:
+		killTree(pid)
+		if !waitDone(done, killWait) {
+			_ = cmd.Process.Kill()
+			waitDone(done, time.Second)
+		}
+		// The process may have left a child holding the pipes: close
+		// them so the readers finish instead of blocking the task.
+		_ = stdout.Close()
+		_ = stderr.Close()
 		scannerWG.Wait()
 		return -1, true, nil
 	}
 }
 
+const (
+	maxLogLineBytes = 1024 * 1024
+	killWait        = 5 * time.Second
+)
+
+func waitDone(done <-chan error, timeout time.Duration) bool {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+func (e *Engine) setActive(taskID string, pid int) bool {
+	e.mu.Lock()
+	if e.stopping {
+		e.mu.Unlock()
+		killTree(pid)
+		return false
+	}
+	e.active[taskID] = pid
+	e.mu.Unlock()
+	return true
+}
+
+func (e *Engine) clearActive(taskID string, pid int) {
+	e.mu.Lock()
+	if e.active[taskID] == pid {
+		delete(e.active, taskID)
+	}
+	e.mu.Unlock()
+}
+
 func scanLines(reader io.Reader, fn func(string)) {
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		fn(scanner.Text())
+	buffered := bufio.NewReaderSize(reader, 64*1024)
+	for {
+		line, truncated, err := readLogLine(buffered, maxLogLineBytes)
+		if err != nil && len(line) == 0 && !truncated {
+			return
+		}
+		if truncated {
+			line += " [输出过长，已截断]"
+		}
+		fn(line)
+		if err != nil {
+			return
+		}
+	}
+}
+
+// readLogLine reads one line up to limit bytes, draining the rest of an
+// overlong line so the child never blocks on a full pipe.
+func readLogLine(reader *bufio.Reader, limit int) (string, bool, error) {
+	var buffer []byte
+	truncated := false
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		if len(fragment) > 0 {
+			if room := limit - len(buffer); room > 0 {
+				if len(fragment) > room {
+					buffer = append(buffer, fragment[:room]...)
+					truncated = true
+				} else {
+					buffer = append(buffer, fragment...)
+				}
+			} else {
+				truncated = true
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		return strings.TrimRight(string(buffer), "\r\n"), truncated, err
 	}
 }
 

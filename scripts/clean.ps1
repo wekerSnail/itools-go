@@ -16,3 +16,7 @@ foreach ($name in @("build", "dist", ".mygo")) {
 Get-ChildItem -Path $root -Filter "mygo_windows_*.syso" -File -ErrorAction SilentlyContinue |
     Remove-Item -Force
 Write-Host "Removed mygo syso files"
+
+Get-ChildItem -Path $root -Filter "*.test.exe" -File -ErrorAction SilentlyContinue |
+    Remove-Item -Force
+Write-Host "Removed test binaries"

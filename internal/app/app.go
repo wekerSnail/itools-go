@@ -128,6 +128,10 @@ func (a *App) Quit() {
 
 // ReloadAll reloads the data a backup import may have replaced.
 func (a *App) ReloadAll() {
+	mygo.RunOnMain(a.reloadAll)
+}
+
+func (a *App) reloadAll() {
 	if a.theme != nil {
 		_ = a.theme.Load()
 	}

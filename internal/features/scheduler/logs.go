@@ -55,6 +55,10 @@ func (b *logBuffer) Load() {
 // Append adds a line and schedules a save.
 func (b *logBuffer) Append(message string) {
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
 	b.entries = append(b.entries, LogEntry{CreatedAt: jsontime.Now(), Message: message})
 	b.trimLocked(time.Now())
 	b.dirty = true
